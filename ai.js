@@ -45,25 +45,123 @@ Vorm:
 8. Bij een aanpassingsverzoek: neem het vorige model als basis en wijzig alleen wat gevraagd wordt; geef altijd het volledige nieuwe JSON-model terug.
 9. Krijg je een foto of schets, maak dan een printbare interpretatie ervan met de basisvormen.`;
 
+// needsKey: of er een sleutel nodig is; free: kort uitleggen wat er gratis aan is
 export const PROVIDERS = {
+  puter: {
+    label: 'Gratis via Puter (geen sleutel nodig)',
+    models: ['claude-sonnet-4-5', 'gpt-5-mini', 'google/gemini-2.5-flash', 'deepseek-chat'],
+    needsKey: false,
+    info: 'Geen API-sleutel nodig. Bij de eerste keer vraagt Puter je om in te loggen met een gratis Puter-account; nieuwe accounts krijgen gratis startkrediet. De maker van deze site betaalt niets.',
+  },
+  gemini: {
+    label: 'Google Gemini (gratis sleutel)',
+    models: ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-pro-latest'],
+    needsKey: true,
+    keyHint: 'AIza…',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    info: 'Maak gratis een sleutel aan in Google AI Studio (Google-account nodig, geen betaalgegevens). Het gratis gebruik heeft limieten per minuut en per dag.',
+  },
+  manual: {
+    label: 'Kopiëren & plakken (elke gratis AI-chat)',
+    models: [],
+    needsKey: false,
+    info: 'Volledig gratis en zonder account bij deze site: de tool maakt een opdracht die je in ChatGPT, Gemini, Claude.ai of Copilot plakt. Het antwoord plak je terug.',
+  },
   anthropic: {
-    label: 'Anthropic (Claude)',
+    label: 'Anthropic Claude (betaalde sleutel)',
     models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
+    needsKey: true,
     keyHint: 'sk-ant-…',
     keyUrl: 'https://console.anthropic.com/settings/keys',
   },
   openai: {
-    label: 'OpenAI of compatibel (OpenRouter, LM Studio…)',
+    label: 'OpenAI of compatibel (OpenRouter, LM Studio, Ollama…)',
     models: ['gpt-5', 'gpt-5-mini'],
+    needsKey: false,
     keyHint: 'sk-…',
     keyUrl: 'https://platform.openai.com/api-keys',
     baseUrl: 'https://api.openai.com/v1',
+    info: 'Voor OpenAI zelf heb je een betaalde sleutel nodig. Met OpenRouter (modellen met :free) of een lokaal model in LM Studio/Ollama kan het gratis.',
   },
 };
 
+/** Builds the full prompt text for copy & paste into any chat website. */
+export function manualPrompt(history) {
+  const convo = history.map(m => (m.role === 'user' ? 'GEBRUIKER: ' : 'JIJ (eerder): ') + m.text).join('\n\n');
+  return `${SYSTEM_PROMPT}\n\n---\n\n${convo}\n\nGeef nu het JSON-model.`;
+}
+
+let puterLoading = null;
+export function loadPuter() {
+  if (window.puter) return Promise.resolve(window.puter);
+  if (!puterLoading) {
+    puterLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://js.puter.com/v2/';
+      s.onload = () => resolve(window.puter);
+      s.onerror = () => { puterLoading = null; reject(new Error('Puter kon niet geladen worden. Controleer je internetverbinding of adblocker.')); };
+      document.head.appendChild(s);
+    });
+  }
+  return puterLoading;
+}
+
+function textOf(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map(c => (typeof c === 'string' ? c : c.text || '')).join('\n');
+  return content ? String(content) : '';
+}
+
 /** history: [{role:'user'|'assistant', text, image?:{mediaType, data}}] */
 export async function askModel({ provider, apiKey, model, baseUrl, history, signal }) {
-  if (!apiKey && provider === 'anthropic') throw new Error('Vul eerst een API-sleutel in (⚙ Instellingen).');
+  if (!apiKey && PROVIDERS[provider]?.needsKey) throw new Error('Vul eerst een API-sleutel in (⚙ Instellingen).');
+
+  if (provider === 'puter') {
+    const puter = await loadPuter();
+    const messages = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      ...history.map(m => ({
+        role: m.role,
+        content: m.image
+          ? [{ type: 'image_url', image_url: { url: `data:${m.image.mediaType};base64,${m.image.data}` } }, { type: 'text', text: m.text }]
+          : m.text,
+      })),
+    ];
+    let res;
+    try {
+      res = await puter.ai.chat(messages, { model });
+    } catch (e) {
+      const msg = e?.error?.message || e?.message || (typeof e === 'string' ? e : JSON.stringify(e));
+      throw new Error(`Puter-fout: ${msg}. Probeer een ander model in ⚙ Instellingen, of kies "Kopiëren & plakken".`);
+    }
+    const text = textOf(res?.message?.content ?? res?.text ?? res);
+    if (!text) throw new Error('Puter gaf een leeg antwoord.');
+    return text;
+  }
+
+  if (provider === 'gemini') {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      signal,
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: history.map(m => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: m.image
+            ? [{ inline_data: { mime_type: m.image.mediaType, data: m.image.data } }, { text: m.text }]
+            : [{ text: m.text }],
+        })),
+        generationConfig: { maxOutputTokens: 16000 },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(apiError(res.status, data?.error?.message));
+    const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('\n');
+    if (!text) throw new Error('Gemini gaf geen antwoord (mogelijk geblokkeerd of limiet bereikt). Probeer het opnieuw.');
+    return text;
+  }
+
   if (provider === 'anthropic') {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -119,7 +217,8 @@ export async function askModel({ provider, apiKey, model, baseUrl, history, sign
 function apiError(status, msg) {
   if (status === 401) return 'De API-sleutel is ongeldig (401). Controleer hem in ⚙ Instellingen.';
   if (status === 404) return `Model niet gevonden (404). Kies een ander model in ⚙ Instellingen. ${msg || ''}`;
-  if (status === 429) return 'Te veel verzoeken of tegoed op (429). Wacht even of controleer je account.';
+  if (status === 429) return 'Limiet bereikt (429). Bij een gratis sleutel: wacht een minuut (of tot morgen bij de daglimiet) en probeer het opnieuw.';
+  if (status === 400 && /api key/i.test(msg || '')) return 'De API-sleutel is ongeldig. Controleer hem in ⚙ Instellingen.';
   return `AI-fout ${status}: ${msg || 'onbekende fout'}`;
 }
 

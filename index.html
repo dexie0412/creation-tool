@@ -132,7 +132,7 @@
         <button class="btn primary grow" id="generateBtn">✨ Genereer model</button>
         <button class="btn" id="newBtn" title="Begin een nieuw ontwerp">Nieuw</button>
       </div>
-      <p class="muted" id="aiHint">Na het eerste model kun je aanpassingen vragen, zoals ‘maak hem 2× zo hoog’ of ‘voeg een gat voor een schroef toe’.</p>
+      <p class="muted" id="aiHint">Gratis: zonder API-sleutel via Puter, of kies in ⚙ Instellingen voor Gemini of kopiëren &amp; plakken. Na het eerste model kun je aanpassingen vragen, zoals ‘maak hem 2× zo hoog’ of ‘voeg een gat voor een schroef toe’.</p>
     </section>
 
     <section class="pane" id="pane-tpl">
@@ -184,11 +184,12 @@
     <label>AI-aanbieder
       <select id="provider"></select>
     </label>
-    <label>API-sleutel
+    <p class="muted" id="providerInfo" style="margin:0"></p>
+    <label id="keyRow">API-sleutel
       <input type="password" id="apiKey" autocomplete="off" placeholder="">
       <span>Je sleutel wordt alleen in deze browser bewaard en gaat rechtstreeks naar de aanbieder. <a id="keyLink" target="_blank" rel="noopener">Sleutel aanmaken</a></span>
     </label>
-    <label>Model
+    <label id="modelRow">Model
       <input type="text" id="model" list="modelList">
       <datalist id="modelList"></datalist>
     </label>
@@ -201,6 +202,25 @@
     <div class="row" style="justify-content:flex-end">
       <button class="btn" value="cancel">Annuleren</button>
       <button class="btn primary" id="saveSettings" value="ok">Opslaan</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="manual">
+  <form method="dialog">
+    <h2>Kopiëren &amp; plakken</h2>
+    <p class="muted" style="margin:0"><b>1.</b> Kopieer de opdracht en plak hem in een gratis AI-chat:
+      <a href="https://chatgpt.com" target="_blank" rel="noopener">ChatGPT</a>,
+      <a href="https://gemini.google.com" target="_blank" rel="noopener">Gemini</a>,
+      <a href="https://claude.ai" target="_blank" rel="noopener">Claude</a> of
+      <a href="https://copilot.microsoft.com" target="_blank" rel="noopener">Copilot</a>.
+      <span id="manualImg"></span></p>
+    <button type="button" class="btn primary" id="copyPrompt">📋 Kopieer opdracht</button>
+    <p class="muted" style="margin:0"><b>2.</b> Kopieer het hele antwoord van de AI en plak het hieronder.</p>
+    <textarea id="manualReply" placeholder="Plak hier het antwoord (met het JSON-blok)…" style="min-height:140px"></textarea>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn" value="cancel">Annuleren</button>
+      <button class="btn primary" value="ok" id="manualOk">Bouw model</button>
     </div>
   </form>
 </dialog>
@@ -221,7 +241,7 @@ import { OBJExporter } from 'three/addons/exporters/OBJExporter.js';
 import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { ModelBuilder, placeOnBed, volumeOf } from './builder.js';
 import { TEMPLATES } from './templates.js';
-import { askModel, extractModel, PROVIDERS, SYSTEM_PROMPT } from './ai.js';
+import { askModel, extractModel, PROVIDERS, SYSTEM_PROMPT, manualPrompt, loadPuter } from './ai.js';
 
 const $ = id => document.getElementById(id);
 
@@ -230,9 +250,12 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('ct.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('ct.' + k, JSON.stringify(v)); } catch {} },
 };
+const savedSettings = store.get('settings', {});
 const settings = Object.assign({
-  provider: 'anthropic', keys: {}, models: {}, baseUrl: '', bed: [220, 220, 250], color: '#ff7a1a',
-}, store.get('settings', {}));
+  provider: 'puter', keys: {}, models: {}, baseUrl: '', bed: [220, 220, 250], color: '#ff7a1a',
+}, savedSettings);
+// wie nog nooit een sleutel had ingesteld, gaat naar de gratis optie
+if (!PROVIDERS[settings.provider] || (settings.provider === 'anthropic' && !settings.keys.anthropic)) settings.provider = 'puter';
 
 function fillSettings() {
   const p = $('provider');
@@ -244,10 +267,13 @@ function fillSettings() {
 function syncProvider() {
   const k = $('provider').value, info = PROVIDERS[k];
   $('apiKey').value = settings.keys[k] || '';
-  $('apiKey').placeholder = info.keyHint;
-  $('model').value = settings.models[k] || info.models[0];
+  $('apiKey').placeholder = info.keyHint || '';
+  $('providerInfo').textContent = info.info || '';
+  $('keyRow').style.display = (k === 'puter' || k === 'manual') ? 'none' : '';
+  $('modelRow').style.display = k === 'manual' ? 'none' : '';
+  $('model').value = settings.models[k] || info.models[0] || '';
   $('modelList').innerHTML = info.models.map(m => `<option value="${m}">`).join('');
-  $('keyLink').href = info.keyUrl;
+  $('keyLink').href = info.keyUrl || '#';
   $('baseUrlRow').style.display = k === 'openai' ? '' : 'none';
   $('baseUrl').value = settings.baseUrl || '';
 }
@@ -261,6 +287,8 @@ $('saveSettings').onclick = () => {
   settings.baseUrl = $('baseUrl').value.trim();
   settings.bed = [+$('bedX').value || 220, +$('bedY').value || 220, +$('bedZ').value || 250];
   store.set('settings', settings);
+  updateProviderHint();
+  if (k === 'puter') loadPuter().catch(() => {});
   drawBed();
   if (current) showInfo();
 };
@@ -425,8 +453,8 @@ async function generate() {
   if (!text) { $('prompt').focus(); return; }
   const provider = settings.provider;
   const apiKey = settings.keys[provider];
-  if (!apiKey && provider === 'anthropic') {
-    addMsg('err', 'Je hebt nog geen API-sleutel ingesteld. Klik op ⚙ Instellingen. Zonder sleutel kun je de Sjablonen gebruiken.');
+  if (!apiKey && PROVIDERS[provider].needsKey) {
+    addMsg('err', 'Je hebt voor deze AI nog geen sleutel ingesteld. Vul hem in bij ⚙ Instellingen, of kies daar een optie zonder sleutel.');
     fillSettings(); $('settings').showModal();
     return;
   }
@@ -445,7 +473,7 @@ async function generate() {
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       busy(true, attempt ? 'De AI herstelt een fout in het model…' : 'De AI ontwerpt je model…');
-      const reply = await askModel({ ...opts, history });
+      const reply = provider === 'manual' ? await askManual(history) : await askModel({ ...opts, history });
       history.push({ role: 'assistant', text: reply });
       let design;
       try {
@@ -477,6 +505,34 @@ async function generate() {
   }
 }
 $('generateBtn').onclick = generate;
+
+// Kopiëren & plakken: de gebruiker brengt de opdracht zelf naar een gratis AI-chat.
+function askManual(hist) {
+  return new Promise((resolve, reject) => {
+    const dlg = $('manual');
+    const prompt = manualPrompt(hist);
+    const last = hist[hist.length - 1];
+    $('manualImg').textContent = last?.image ? 'Voeg je afbeelding daar zelf ook toe.' : '';
+    $('manualReply').value = '';
+    $('copyPrompt').textContent = '📋 Kopieer opdracht';
+    $('copyPrompt').onclick = async () => {
+      try { await navigator.clipboard.writeText(prompt); }
+      catch {
+        const t = document.createElement('textarea'); t.value = prompt; document.body.appendChild(t); t.select();
+        document.execCommand('copy'); t.remove();
+      }
+      $('copyPrompt').textContent = '✅ Gekopieerd! Plak het in de AI-chat';
+    };
+    $('busyText').textContent = 'Wacht op het geplakte antwoord…';
+    dlg.onclose = () => {
+      const text = $('manualReply').value.trim();
+      if (dlg.returnValue === 'ok' && text) resolve(text);
+      else reject(Object.assign(new Error('Geannuleerd'), { name: 'AbortError' }));
+    };
+    dlg.returnValue = '';
+    dlg.showModal();
+  });
+}
 $('prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) generate(); });
 $('newBtn').onclick = () => {
   history = []; $('log').innerHTML = '';
@@ -559,9 +615,11 @@ if (last?.model) {
   busy(true, 'Vorig model laden…');
   buildDesign(last).catch(() => {}).finally(() => busy(false));
 }
-if (!settings.keys[settings.provider] && settings.provider === 'anthropic') {
-  $('aiHint').innerHTML = 'Voor AI-ontwerpen heb je een eigen API-sleutel nodig (⚙ Instellingen). Zonder sleutel kun je de <b>Sjablonen</b> gebruiken.';
+function updateProviderHint() {
+  $('subtitle').textContent = 'AI: ' + PROVIDERS[settings.provider].label.replace(/\s*\(.*\)$/, '');
 }
+updateProviderHint();
+if (settings.provider === 'puter') loadPuter().catch(() => {});
 </script>
 </body>
 </html>

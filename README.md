@@ -11,12 +11,14 @@ Beschrijf wat je wilt printen ("een pennenbak met zeshoekig patroon, 80 mm hoog"
 - Afmetingen, volume, filamentschatting en een waarschuwing als het model niet op je printbed past.
 - Alles draait in je browser; er is geen server.
 
-## AI instellen
-Klik op **⚙ Instellingen** en vul een eigen API-sleutel in:
-- **Anthropic (Claude)** – sleutel via https://console.anthropic.com/settings/keys
-- **OpenAI of compatibel** – ook OpenRouter, LM Studio of Ollama via een eigen API-adres.
+## AI – gratis te gebruiken
+Kies onder **⚙ Instellingen**:
+- **Gratis via Puter** (standaard) – geen API-sleutel nodig. Bij de eerste keer log je in met een gratis [Puter](https://puter.com)-account; nieuwe accounts krijgen startkrediet. De eigenaar van deze site betaalt niets.
+- **Google Gemini** – maak gratis een sleutel aan op https://aistudio.google.com/apikey (geen betaalgegevens nodig; gratis gebruik heeft limieten per minuut en per dag).
+- **Kopiëren & plakken** – helemaal gratis: de tool maakt een opdracht die je in ChatGPT, Gemini, Claude.ai of Copilot plakt, en jij plakt het antwoord terug.
+- Ook mogelijk: Anthropic of OpenAI met een eigen (betaalde) sleutel, of OpenRouter/LM Studio/Ollama via een eigen API-adres.
 
-De sleutel wordt alleen in de `localStorage` van jouw browser bewaard en gaat rechtstreeks naar de aanbieder. Iedereen die de site gebruikt, vult zijn eigen sleutel in.
+Sleutels worden alleen in de `localStorage` van jouw browser bewaard en gaan rechtstreeks naar de aanbieder.
 
 ## Hoe werkt het?
 De AI schrijft geen losse driehoeken, maar een model in een kleine CSG-taal (blokken, cilinders, bollen, tekst, extrusies, omwentelingslichamen, samenvoegen/aftrekken/convex omhulsel/herhalen). `builder.js` zet dat met [three.js](https://threejs.org) en [three-bvh-csg](https://github.com/gkjohnson/three-bvh-csg) om in een gesloten, printbaar 3D-object. Als het model een fout geeft, vraagt de tool de AI één keer automatisch om het te herstellen.
